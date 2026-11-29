@@ -64,6 +64,7 @@ namespace ContainerFilterLists.Patches
             try
             {
                 MethodInfo remove = AccessTools.Method(__result.GetType(), "RemoveDynamicInteraction", new[] { typeof(string) });
+                remove?.Invoke(__result, new object[] { "Affinities" });
                 remove?.Invoke(__result, new object[] { "Edit container affinities" });
                 remove?.Invoke(__result, new object[] { "Edit container filter" });
 
@@ -81,14 +82,14 @@ namespace ContainerFilterLists.Patches
                 add.Invoke(__result, new object[]
                 {
                     "cfl:edit-filter",
-                    "Edit container affinities",
+                    "Affinities",
                     (Action)(() => FilterEditorWindow.Open(caseItem as CompoundItem)),
                     IconLoader.ContextFilterIcon
                 });
             }
             catch (Exception ex)
             {
-                Plugin.Log?.LogWarning($"Could not add Edit container affinities menu item: {ex.Message}");
+                Plugin.Log?.LogWarning($"Could not add Affinities menu item: {ex.Message}");
             }
         }
     }

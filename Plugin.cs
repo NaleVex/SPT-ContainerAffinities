@@ -47,6 +47,6 @@ namespace ContainerFilterLists
     {
         public const string Guid = "com.funapple.containeraffinities";
         public const string Name = "FunApple-ContainerAffinities";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
     }
 }

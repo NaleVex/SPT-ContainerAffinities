@@ -7,7 +7,7 @@ Client BepInEx mod for **SPT 4.1.6** that lets you assign handbook-tree affinity
 | **Author** | FunApple |
 | **Plugin name** | `FunApple-ContainerAffinities` |
 | **GUID** | `com.funapple.containeraffinities` |
-| **Version** | `1.0.0` |
+| **Version** | `1.0.1` |
 | **Type** | Client only |
 | **Dependencies** | SPT (`com.SPT.core` / BepInEx) |
 | **License** | [MIT](LICENSE) |
@@ -37,7 +37,7 @@ Client BepInEx mod for **SPT 4.1.6** that lets you assign handbook-tree affinity
 
 ## Usage
 
-1. Right-click a stash case → **Edit container affinities**.
+1. Right-click a stash case → **Affinities**.
 2. Toggle handbook groups/items (icons cycle states), then **Save**.
 3. Hold your chosen modifier + **RightClick** loot on your character, in stash, or on the mail rewards screen to auto-route into the first matching case.
 
@@ -79,7 +79,7 @@ Output deploys locally to `BepInEx/plugins/ContainerAffinities/` and writes a Fo
 
 | Path | Role |
 |------|------|
-| `Plugin.cs` | BepInEx entry (`FunApple-ContainerAffinities` / `1.0.0`) |
+| `Plugin.cs` | BepInEx entry (`FunApple-ContainerAffinities` / `1.0.1`) |
 | `Config/` | F12 settings + route modifier enum |
 | `Data/` | External JSON rule store |
 | `Services/` | Handbook tree, matching, routing, inventory helpers |
@@ -88,6 +88,10 @@ Output deploys locally to `BepInEx/plugins/ContainerAffinities/` and writes a Fo
 | `Assets/` | Badge + context-menu icons |
 
 ## Changelog
+
+### 1.0.1
+
+- Context menu entry shortened to **Affinities**
 
 ### 1.0.0
 
