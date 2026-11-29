@@ -1,0 +1,13 @@
+bin/
+obj/
+dist/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+*.dll
+*.pdb
+*.cache
+!**/packages.config
+Assets/_make_context_icon.py
