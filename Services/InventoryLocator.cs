@@ -56,6 +56,46 @@ namespace ContainerFilterLists.Services
             return null;
         }
 
+        /// <summary>
+        /// Active PMC profile id for the current client session (used to scope affinity rules).
+        /// </summary>
+        public static string GetActiveProfileId()
+        {
+            ItemUiContext ui = ItemUiContext.Instance;
+            if (ui == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                Profile sessionProfile = ui.ClientSession?.Profile;
+                if (sessionProfile != null && !string.IsNullOrEmpty(sessionProfile.Id))
+                {
+                    return sessionProfile.Id;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            try
+            {
+                var field = AccessTools.Field(typeof(ItemUiContext), "_profile");
+                if (field?.GetValue(ui) is Profile profile && !string.IsNullOrEmpty(profile.Id))
+                {
+                    return profile.Id;
+                }
+            }
+            catch
+            {
+                // ignored
+            }
+
+            return null;
+        }
+
         public static Stash GetStash(InventoryController controller)
         {
             return controller?.Inventory?.Stash;

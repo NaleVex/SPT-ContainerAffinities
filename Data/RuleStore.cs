@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Comfort.Common;
+using ContainerFilterLists.Services;
 using EFT.HandBook;
 using Newtonsoft.Json;
 
@@ -47,9 +48,8 @@ namespace ContainerFilterLists.Data
 
             lock (_sync)
             {
-                return _data.Containers.TryGetValue(containerId, out ContainerRules rules)
-                    && rules.Nodes != null
-                    && rules.Nodes.Count > 0;
+                Dictionary<string, FilterNodeState> nodes = FindNodesUnlocked(containerId);
+                return nodes != null && nodes.Count > 0;
             }
         }
 
@@ -57,12 +57,13 @@ namespace ContainerFilterLists.Data
         {
             lock (_sync)
             {
-                if (!_data.Containers.TryGetValue(containerId, out ContainerRules rules) || rules.Nodes == null)
+                Dictionary<string, FilterNodeState> nodes = FindNodesUnlocked(containerId);
+                if (nodes == null)
                 {
                     return new Dictionary<string, FilterNodeState>();
                 }
 
-                return new Dictionary<string, FilterNodeState>(rules.Nodes);
+                return new Dictionary<string, FilterNodeState>(nodes);
             }
         }
 
@@ -75,13 +76,19 @@ namespace ContainerFilterLists.Data
 
             lock (_sync)
             {
+                string profileId = InventoryLocator.GetActiveProfileId();
+                Dictionary<string, ContainerRules> target = GetWritableContainerMapUnlocked(profileId);
+
+                // Always clear legacy flat entry so profile-scoped data owns this container.
+                _data.LegacyContainers?.Remove(containerId);
+
                 if (nodes == null || nodes.Count == 0)
                 {
-                    _data.Containers.Remove(containerId);
+                    target.Remove(containerId);
                 }
                 else
                 {
-                    _data.Containers[containerId] = new ContainerRules
+                    target[containerId] = new ContainerRules
                     {
                         Nodes = new Dictionary<string, FilterNodeState>(nodes)
                     };
@@ -102,7 +109,21 @@ namespace ContainerFilterLists.Data
 
             lock (_sync)
             {
-                if (!_data.Containers.Remove(containerId))
+                bool removed = false;
+                string profileId = InventoryLocator.GetActiveProfileId();
+                if (!string.IsNullOrEmpty(profileId)
+                    && _data.Profiles.TryGetValue(profileId, out ProfileRules profile)
+                    && profile.Containers != null)
+                {
+                    removed |= profile.Containers.Remove(containerId);
+                }
+
+                if (_data.LegacyContainers != null)
+                {
+                    removed |= _data.LegacyContainers.Remove(containerId);
+                }
+
+                if (!removed)
                 {
                     return;
                 }
@@ -117,7 +138,27 @@ namespace ContainerFilterLists.Data
         {
             lock (_sync)
             {
-                return _data.Containers.Keys.ToList();
+                var ids = new HashSet<string>();
+                string profileId = InventoryLocator.GetActiveProfileId();
+                if (!string.IsNullOrEmpty(profileId)
+                    && _data.Profiles.TryGetValue(profileId, out ProfileRules profile)
+                    && profile.Containers != null)
+                {
+                    foreach (string id in profile.Containers.Keys)
+                    {
+                        ids.Add(id);
+                    }
+                }
+
+                if (_data.LegacyContainers != null)
+                {
+                    foreach (string id in _data.LegacyContainers.Keys)
+                    {
+                        ids.Add(id);
+                    }
+                }
+
+                return ids.ToList();
             }
         }
 
@@ -132,30 +173,77 @@ namespace ContainerFilterLists.Data
             bool changed = false;
             lock (_sync)
             {
-                foreach (string containerId in _data.Containers.Keys.ToList())
+                changed |= PruneHandbookInMapUnlocked(_data.LegacyContainers, handbook);
+
+                foreach (ProfileRules profile in _data.Profiles.Values)
                 {
-                    ContainerRules rules = _data.Containers[containerId];
-                    if (rules.Nodes == null || rules.Nodes.Count == 0)
+                    changed |= PruneHandbookInMapUnlocked(profile.Containers, handbook);
+                }
+
+                if (changed)
+                {
+                    SaveUnlocked();
+                }
+            }
+
+            if (changed)
+            {
+                Changed?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// Remove affinity entries for containers missing from the current profile stash only.
+        /// Never touches other profiles (switching characters must not wipe their rules).
+        /// </summary>
+        public void PruneMissingContainers(HashSet<string> existingIds)
+        {
+            if (existingIds == null)
+            {
+                return;
+            }
+
+            string profileId = InventoryLocator.GetActiveProfileId();
+            if (string.IsNullOrEmpty(profileId))
+            {
+                // Without a profile id, skip container prune — safer than wiping shared/legacy rules.
+                return;
+            }
+
+            bool changed = false;
+            lock (_sync)
+            {
+                // Claim any legacy entries that belong to this stash into the profile bucket.
+                if (_data.LegacyContainers != null && _data.LegacyContainers.Count > 0)
+                {
+                    ProfileRules profile = GetOrCreateProfileUnlocked(profileId);
+                    foreach (string id in _data.LegacyContainers.Keys.ToList())
                     {
-                        _data.Containers.Remove(containerId);
+                        if (!existingIds.Contains(id))
+                        {
+                            continue;
+                        }
+
+                        if (!profile.Containers.ContainsKey(id))
+                        {
+                            profile.Containers[id] = _data.LegacyContainers[id];
+                        }
+
+                        _data.LegacyContainers.Remove(id);
                         changed = true;
-                        continue;
                     }
+                }
 
-                    List<string> remove = rules.Nodes.Keys
-                        .Where(id => handbook[id] == null)
-                        .ToList();
-
-                    foreach (string id in remove)
+                if (_data.Profiles.TryGetValue(profileId, out ProfileRules current)
+                    && current.Containers != null)
+                {
+                    foreach (string id in current.Containers.Keys.ToList())
                     {
-                        rules.Nodes.Remove(id);
-                        changed = true;
-                    }
-
-                    if (rules.Nodes.Count == 0)
-                    {
-                        _data.Containers.Remove(containerId);
-                        changed = true;
+                        if (!existingIds.Contains(id))
+                        {
+                            current.Containers.Remove(id);
+                            changed = true;
+                        }
                     }
                 }
 
@@ -171,35 +259,100 @@ namespace ContainerFilterLists.Data
             }
         }
 
-        public void PruneMissingContainers(HashSet<string> existingIds)
+        private Dictionary<string, FilterNodeState> FindNodesUnlocked(string containerId)
         {
-            if (existingIds == null)
+            string profileId = InventoryLocator.GetActiveProfileId();
+            if (!string.IsNullOrEmpty(profileId)
+                && _data.Profiles.TryGetValue(profileId, out ProfileRules profile)
+                && profile.Containers != null
+                && profile.Containers.TryGetValue(containerId, out ContainerRules profileRules)
+                && profileRules.Nodes != null
+                && profileRules.Nodes.Count > 0)
             {
-                return;
+                return profileRules.Nodes;
+            }
+
+            if (_data.LegacyContainers != null
+                && _data.LegacyContainers.TryGetValue(containerId, out ContainerRules legacyRules)
+                && legacyRules.Nodes != null
+                && legacyRules.Nodes.Count > 0)
+            {
+                return legacyRules.Nodes;
+            }
+
+            return null;
+        }
+
+        private Dictionary<string, ContainerRules> GetWritableContainerMapUnlocked(string profileId)
+        {
+            if (!string.IsNullOrEmpty(profileId))
+            {
+                return GetOrCreateProfileUnlocked(profileId).Containers;
+            }
+
+            // Fallback when profile id is unavailable: keep writing legacy flat map.
+            if (_data.LegacyContainers == null)
+            {
+                _data.LegacyContainers = new Dictionary<string, ContainerRules>();
+            }
+
+            return _data.LegacyContainers;
+        }
+
+        private ProfileRules GetOrCreateProfileUnlocked(string profileId)
+        {
+            if (!_data.Profiles.TryGetValue(profileId, out ProfileRules profile) || profile == null)
+            {
+                profile = new ProfileRules();
+                _data.Profiles[profileId] = profile;
+            }
+
+            if (profile.Containers == null)
+            {
+                profile.Containers = new Dictionary<string, ContainerRules>();
+            }
+
+            return profile;
+        }
+
+        private static bool PruneHandbookInMapUnlocked(
+            Dictionary<string, ContainerRules> map,
+            Handbook handbook)
+        {
+            if (map == null || map.Count == 0)
+            {
+                return false;
             }
 
             bool changed = false;
-            lock (_sync)
+            foreach (string containerId in map.Keys.ToList())
             {
-                foreach (string id in _data.Containers.Keys.ToList())
+                ContainerRules rules = map[containerId];
+                if (rules.Nodes == null || rules.Nodes.Count == 0)
                 {
-                    if (!existingIds.Contains(id))
-                    {
-                        _data.Containers.Remove(id);
-                        changed = true;
-                    }
+                    map.Remove(containerId);
+                    changed = true;
+                    continue;
                 }
 
-                if (changed)
+                List<string> remove = rules.Nodes.Keys
+                    .Where(id => handbook[id] == null)
+                    .ToList();
+
+                foreach (string id in remove)
                 {
-                    SaveUnlocked();
+                    rules.Nodes.Remove(id);
+                    changed = true;
+                }
+
+                if (rules.Nodes.Count == 0)
+                {
+                    map.Remove(containerId);
+                    changed = true;
                 }
             }
 
-            if (changed)
-            {
-                Changed?.Invoke();
-            }
+            return changed;
         }
 
         private void Load()
@@ -217,18 +370,7 @@ namespace ContainerFilterLists.Data
                     string json = File.ReadAllText(_path);
                     RuleFile loaded = JsonConvert.DeserializeObject<RuleFile>(json);
                     _data = loaded ?? new RuleFile();
-                    if (_data.Containers == null)
-                    {
-                        _data.Containers = new Dictionary<string, ContainerRules>();
-                    }
-
-                    foreach (ContainerRules rules in _data.Containers.Values)
-                    {
-                        if (rules.Nodes == null)
-                        {
-                            rules.Nodes = new Dictionary<string, FilterNodeState>();
-                        }
-                    }
+                    NormalizeLoadedUnlocked();
                 }
                 catch (Exception ex)
                 {
@@ -238,11 +380,58 @@ namespace ContainerFilterLists.Data
             }
         }
 
+        private void NormalizeLoadedUnlocked()
+        {
+            if (_data.Profiles == null)
+            {
+                _data.Profiles = new Dictionary<string, ProfileRules>();
+            }
+
+            // v1 files used flat "containers". Keep as legacy fallback.
+            if (_data.LegacyContainers == null)
+            {
+                _data.LegacyContainers = new Dictionary<string, ContainerRules>();
+            }
+
+            foreach (ProfileRules profile in _data.Profiles.Values)
+            {
+                if (profile.Containers == null)
+                {
+                    profile.Containers = new Dictionary<string, ContainerRules>();
+                }
+
+                EnsureNodesUnlocked(profile.Containers);
+            }
+
+            EnsureNodesUnlocked(_data.LegacyContainers);
+
+            if (_data.Version < 2)
+            {
+                _data.Version = 2;
+            }
+        }
+
+        private static void EnsureNodesUnlocked(Dictionary<string, ContainerRules> map)
+        {
+            if (map == null)
+            {
+                return;
+            }
+
+            foreach (ContainerRules rules in map.Values)
+            {
+                if (rules.Nodes == null)
+                {
+                    rules.Nodes = new Dictionary<string, FilterNodeState>();
+                }
+            }
+        }
+
         private void SaveUnlocked()
         {
             try
             {
-                _data.Version = 1;
+                _data.Version = 2;
                 string json = JsonConvert.SerializeObject(_data, Formatting.Indented);
                 File.WriteAllText(_path, json);
             }
@@ -255,8 +444,22 @@ namespace ContainerFilterLists.Data
         private sealed class RuleFile
         {
             [JsonProperty("version")]
-            public int Version { get; set; } = 1;
+            public int Version { get; set; } = 2;
 
+            /// <summary>Per-profile affinity maps (v2).</summary>
+            [JsonProperty("profiles")]
+            public Dictionary<string, ProfileRules> Profiles { get; set; } = new Dictionary<string, ProfileRules>();
+
+            /// <summary>
+            /// Pre-v2 flat container map. Still readable as fallback; claimed into a profile on stash prune.
+            /// JsonProperty name stays "containers" for backward compatibility.
+            /// </summary>
+            [JsonProperty("containers")]
+            public Dictionary<string, ContainerRules> LegacyContainers { get; set; } = new Dictionary<string, ContainerRules>();
+        }
+
+        private sealed class ProfileRules
+        {
             [JsonProperty("containers")]
             public Dictionary<string, ContainerRules> Containers { get; set; } = new Dictionary<string, ContainerRules>();
         }

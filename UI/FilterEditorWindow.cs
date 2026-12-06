@@ -84,6 +84,8 @@ namespace ContainerFilterLists.UI
         private List<FilterTreeNode> _tree;
         private readonly Dictionary<string, bool> _expanded = new Dictionary<string, bool>();
         private string _search = string.Empty;
+        private Button _toggleShownButton;
+        private TextMeshProUGUI _toggleShownLabel;
         private string _pendingSearch;
         private bool _searchDirty;
         private bool _visibilityDirty;
@@ -164,7 +166,7 @@ namespace ContainerFilterLists.UI
             titleRt.offsetMin = new Vector2(16f, 0f);
             titleRt.offsetMax = new Vector2(-16f, -6f);
 
-            _hint = CreateText(header.transform, "Hint", "Click icons to cycle. Search filters the list only.", 13f, FontStyles.Normal);
+            _hint = CreateText(header.transform, "Hint", "Click icons to toggle. Search narrows the list.", 13f, FontStyles.Normal);
             _hint.color = MutedText;
             RectTransform hintRt = _hint.rectTransform;
             hintRt.anchorMin = new Vector2(0f, 0f);
@@ -219,7 +221,6 @@ namespace ContainerFilterLists.UI
             _searchField.onValueChanged.AddListener(OnSearchChanged);
 
             CreateButton(searchBar.transform, "Clear", new Vector2(-10f, 4f), new Vector2(78f, 32f), ClearSearch, left: false);
-
             // Footer
             GameObject footer = Create("Footer", panel.transform);
             RectTransform footerRt = footer.GetComponent<RectTransform>();
@@ -236,7 +237,14 @@ namespace ContainerFilterLists.UI
                 RebuildAndRefresh();
             }, left: true);
 
-            CreateButton(footer.transform, "Collapse all", new Vector2(134f, 10f), new Vector2(120f, 32f), CollapseAll, left: true);
+            // Dual-purpose: "Collapse all" normally, bulk toggle of shown items while searching.
+            _toggleShownButton = CreateButton(footer.transform, "Collapse all", new Vector2(134f, 10f), new Vector2(120f, 32f), OnCollapseOrToggleShown, left: true);
+            _toggleShownLabel = _toggleShownButton.GetComponentInChildren<TextMeshProUGUI>();
+            _toggleShownLabel.enableAutoSizing = true;
+            _toggleShownLabel.fontSizeMin = 10f;
+            _toggleShownLabel.fontSizeMax = 15f;
+            _toggleShownLabel.enableWordWrapping = false;
+            UpdateToggleShownButton();
 
             CreateButton(footer.transform, "Cancel", new Vector2(-122f, 10f), new Vector2(100f, 32f), Close, left: false);
             CreateButton(footer.transform, "Save", new Vector2(-16f, 10f), new Vector2(100f, 32f), Save, left: false, accent: true);
@@ -577,6 +585,8 @@ namespace ContainerFilterLists.UI
             {
                 _rebuildingRows = false;
             }
+
+            UpdateToggleShownButton();
         }
 
         private void WalkVisibility(FilterTreeNode node, int depth, bool parentExpanded, bool searching, ref int sibling)
@@ -759,14 +769,87 @@ namespace ContainerFilterLists.UI
 
             HandbookTreeService.ToggleNode(_draft, node);
             HandbookTreeService.ApplyDisplayStates(_tree, _draft);
+            RefreshAllRowVisuals();
+        }
 
-            // Update icons in place — no tree rebuild / no row destroy.
+        // Update icons in place — no tree rebuild / no row destroy.
+        private void RefreshAllRowVisuals()
+        {
             foreach (RowView view in _rowViews.Values)
             {
                 if (view?.Node != null)
                 {
                     UpdateRowVisuals(view, _expanded.TryGetValue(view.Node.Id, out bool exp) && exp);
                 }
+            }
+
+            UpdateToggleShownButton();
+        }
+
+        private void ToggleShownItems()
+        {
+            if (_draft == null || _tree == null || string.IsNullOrWhiteSpace(_search))
+            {
+                return;
+            }
+
+            // Make sure the list reflects the typed query before acting on it.
+            if (_searchDirty)
+            {
+                _searchApplyAt = 0f;
+                FlushPendingSearch();
+            }
+
+            List<FilterTreeNode> items = HandbookTreeService.CollectVisibleItems(_tree);
+            if (items.Count == 0)
+            {
+                return;
+            }
+
+            bool turnOn = !HandbookTreeService.AreAllOn(items);
+            HandbookTreeService.SetItemsOn(_draft, _tree, items, turnOn);
+            HandbookTreeService.ApplyDisplayStates(_tree, _draft);
+            RefreshAllRowVisuals();
+        }
+
+        private void UpdateToggleShownButton()
+        {
+            if (_toggleShownButton == null || _toggleShownLabel == null)
+            {
+                return;
+            }
+
+            if (_tree == null || string.IsNullOrWhiteSpace(_search))
+            {
+                _toggleShownButton.interactable = true;
+                _toggleShownLabel.text = "Collapse all";
+                _toggleShownLabel.alpha = 1f;
+                return;
+            }
+
+            List<FilterTreeNode> items = HandbookTreeService.CollectVisibleItems(_tree);
+            _toggleShownButton.interactable = items.Count > 0;
+            _toggleShownLabel.alpha = items.Count > 0 ? 1f : 0.5f;
+            if (items.Count == 0)
+            {
+                _toggleShownLabel.text = "No matches";
+                return;
+            }
+
+            _toggleShownLabel.text = HandbookTreeService.AreAllOn(items)
+                ? $"All off ({items.Count})"
+                : $"All on ({items.Count})";
+        }
+
+        private void OnCollapseOrToggleShown()
+        {
+            if (string.IsNullOrWhiteSpace(_search))
+            {
+                CollapseAll();
+            }
+            else
+            {
+                ToggleShownItems();
             }
         }
 

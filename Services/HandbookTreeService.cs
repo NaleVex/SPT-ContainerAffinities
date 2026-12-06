@@ -79,6 +79,10 @@ namespace ContainerFilterLists.Services
             switch (node.Display)
             {
                 case FilterDisplayState.ActiveByParent:
+                    // Breaking out of a parent All: keep other blue (by-parent) siblings
+                    // as explicit green All, then mark this node None → parent shows Specific.
+                    MaterializeOtherActiveByParentAsAll(nodes, node);
+                    ClearDescendantRules(nodes, node);
                     nodes[node.Id] = FilterNodeState.None;
                     break;
 
@@ -100,6 +104,187 @@ namespace ContainerFilterLists.Services
                     }
                     break;
             }
+        }
+
+        /// <summary>Individual items currently matching the search (SearchHit) — not groups.</summary>
+        public static List<FilterTreeNode> CollectVisibleItems(List<FilterTreeNode> roots)
+        {
+            var result = new List<FilterTreeNode>();
+            if (roots == null)
+            {
+                return result;
+            }
+
+            foreach (FilterTreeNode root in roots)
+            {
+                CollectVisibleItemsRecursive(root, result);
+            }
+
+            return result;
+        }
+
+        private static void CollectVisibleItemsRecursive(FilterTreeNode node, List<FilterTreeNode> output)
+        {
+            if (node == null || !node.SearchHit)
+            {
+                return;
+            }
+
+            if (node.IsItem)
+            {
+                output.Add(node);
+            }
+
+            if (node.Children == null)
+            {
+                return;
+            }
+
+            foreach (FilterTreeNode child in node.Children)
+            {
+                CollectVisibleItemsRecursive(child, output);
+            }
+        }
+
+        public static bool IsDisplayOn(FilterDisplayState state)
+        {
+            return state == FilterDisplayState.All
+                || state == FilterDisplayState.Specific
+                || state == FilterDisplayState.ActiveByParent;
+        }
+
+        public static bool AreAllOn(List<FilterTreeNode> items)
+        {
+            if (items == null || items.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (FilterTreeNode item in items)
+            {
+                if (!IsDisplayOn(item.Display))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Bulk set the given items on/off using the same per-item rules as a single click
+        /// (inherited blue items become explicit green when a sibling is turned off).
+        /// </summary>
+        public static void SetItemsOn(
+            Dictionary<string, FilterNodeState> nodes,
+            List<FilterTreeNode> roots,
+            List<FilterTreeNode> items,
+            bool on)
+        {
+            if (nodes == null || items == null || items.Count == 0)
+            {
+                return;
+            }
+
+            foreach (FilterTreeNode item in items)
+            {
+                bool isOn = IsDisplayOn(item.Display);
+                if (isOn == on)
+                {
+                    continue;
+                }
+
+                bool wasInherited = item.Display == FilterDisplayState.ActiveByParent;
+                ToggleNode(nodes, item);
+
+                // Breaking out of an inherited All re-materializes siblings → refresh displays.
+                if (!on && wasInherited)
+                {
+                    ApplyDisplayStates(roots, nodes);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Under the nearest All ancestor, promote every other ActiveByParent branch to
+        /// explicit All so only the toggled node leaves the inherited selection.
+        /// </summary>
+        private static void MaterializeOtherActiveByParentAsAll(
+            Dictionary<string, FilterNodeState> nodes,
+            FilterTreeNode toggled)
+        {
+            FilterTreeNode allAncestor = FindNearestAllAncestor(toggled, nodes);
+            if (allAncestor == null)
+            {
+                return;
+            }
+
+            MaterializeBranchesAsAllExcept(allAncestor, toggled, nodes);
+        }
+
+        private static FilterTreeNode FindNearestAllAncestor(
+            FilterTreeNode node,
+            IReadOnlyDictionary<string, FilterNodeState> nodes)
+        {
+            FilterTreeNode parent = node?.Parent;
+            while (parent != null)
+            {
+                if (nodes.TryGetValue(parent.Id, out FilterNodeState state)
+                    && state == FilterNodeState.All)
+                {
+                    return parent;
+                }
+
+                parent = parent.Parent;
+            }
+
+            return null;
+        }
+
+        private static void MaterializeBranchesAsAllExcept(
+            FilterTreeNode current,
+            FilterTreeNode except,
+            Dictionary<string, FilterNodeState> nodes)
+        {
+            if (current?.Children == null)
+            {
+                return;
+            }
+
+            foreach (FilterTreeNode child in current.Children)
+            {
+                if (child == except)
+                {
+                    continue;
+                }
+
+                if (IsAncestorOf(child, except))
+                {
+                    // On the path down to the toggled node — materialize its siblings below.
+                    MaterializeBranchesAsAllExcept(child, except, nodes);
+                    continue;
+                }
+
+                // Was inherited ActiveByParent under the All ancestor → explicit All.
+                nodes[child.Id] = FilterNodeState.All;
+                ClearDescendantRules(nodes, child);
+            }
+        }
+
+        private static bool IsAncestorOf(FilterTreeNode possibleAncestor, FilterTreeNode node)
+        {
+            FilterTreeNode current = node?.Parent;
+            while (current != null)
+            {
+                if (current == possibleAncestor)
+                {
+                    return true;
+                }
+
+                current = current.Parent;
+            }
+
+            return false;
         }
 
         public static void MarkSearchHits(List<FilterTreeNode> roots, string query)
@@ -344,6 +529,17 @@ namespace ContainerFilterLists.Services
             bool explicitAll = nodes.TryGetValue(node.Id, out explicitState)
                 && explicitState == FilterNodeState.All;
 
+            // Resolve children first so a group can bubble yellow Specific from
+            // any descendant that is explicitly (or partially) selected.
+            bool passAll = !explicitNone && (ancestorHasAll || explicitAll);
+            if (node.Children != null)
+            {
+                foreach (FilterTreeNode child in node.Children)
+                {
+                    ApplyDisplayRecursive(child, nodes, passAll);
+                }
+            }
+
             if (explicitNone)
             {
                 node.Display = FilterDisplayState.None;
@@ -358,25 +554,40 @@ namespace ContainerFilterLists.Services
             {
                 node.Display = FilterDisplayState.ActiveByParent;
             }
-            else if (HasDescendantAllOrSpecific(node, nodes))
+            else if (HasSelectedChildDisplay(node))
             {
+                // At least one child/item under this group is on → yellow "some".
                 node.Display = FilterDisplayState.Specific;
             }
             else
             {
                 node.Display = FilterDisplayState.None;
             }
+        }
 
-            bool passAll = !explicitNone && (ancestorHasAll || explicitAll);
-            if (node.Children == null)
+        /// <summary>
+        /// True when any direct child is visibly selected (All / Specific / by-parent).
+        /// Used bottom-up so intermediate groups get yellow when items inside are All.
+        /// </summary>
+        private static bool HasSelectedChildDisplay(FilterTreeNode node)
+        {
+            if (node?.Children == null)
             {
-                return;
+                return false;
             }
 
             foreach (FilterTreeNode child in node.Children)
             {
-                ApplyDisplayRecursive(child, nodes, passAll);
+                switch (child.Display)
+                {
+                    case FilterDisplayState.All:
+                    case FilterDisplayState.Specific:
+                    case FilterDisplayState.ActiveByParent:
+                        return true;
+                }
             }
+
+            return false;
         }
 
         private static bool HasAncestorAll(FilterTreeNode node, IReadOnlyDictionary<string, FilterNodeState> nodes)
@@ -410,29 +621,6 @@ namespace ContainerFilterLists.Services
                 }
 
                 if (HasDescendantOverrides(child, nodes))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool HasDescendantAllOrSpecific(FilterTreeNode node, IReadOnlyDictionary<string, FilterNodeState> nodes)
-        {
-            if (node.Children == null)
-            {
-                return false;
-            }
-
-            foreach (FilterTreeNode child in node.Children)
-            {
-                if (nodes.TryGetValue(child.Id, out FilterNodeState state) && state == FilterNodeState.All)
-                {
-                    return true;
-                }
-
-                if (HasDescendantAllOrSpecific(child, nodes))
                 {
                     return true;
                 }

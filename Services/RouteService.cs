@@ -130,8 +130,16 @@ namespace ContainerFilterLists.Services
                 return false;
             }
 
+            bool anySuccess = false;
+            string sound = item.ItemSound;
+
             foreach (CompoundItem caseItem in EnumerateRuledCasesInOrder(stash))
             {
+                if (item == null || item.StackObjectsCount <= 0 || item.CurrentAddress == null)
+                {
+                    break;
+                }
+
                 try
                 {
                     IReadOnlyDictionary<string, FilterNodeState> nodes = Plugin.Rules.GetNodes(caseItem.Id);
@@ -146,30 +154,36 @@ namespace ContainerFilterLists.Services
                         continue;
                     }
 
-                    GridItemAddress address = FindLocationInCase(caseItem, item);
-                    if (address == null)
+                    // 1) Fill existing stacks first (partial merges allowed).
+                    int stackGuard = 0;
+                    while (item != null
+                        && item.StackObjectsCount > 0
+                        && item.CurrentAddress != null
+                        && item.StackMaxSize > 1
+                        && stackGuard++ < 64)
                     {
-                        continue;
+                        if (!TryStackOnceIntoCase(item, caseItem, itemController))
+                        {
+                            break;
+                        }
+
+                        anySuccess = true;
                     }
 
-                    OperationResult<MoveResult> move = ItemManipulator.Move(item, address, itemController, simulate: true);
-                    if (move.Failed || move.Value == null || !itemController.CanExecute(move.Value))
+                    if (item == null || item.StackObjectsCount <= 0 || item.CurrentAddress == null)
                     {
-                        continue;
+                        PlayMoveSound(sound);
+                        return true;
                     }
 
-                    string sound = item.ItemSound;
-                    itemController.RunNetworkTransaction(move.Value);
-                    try
+                    // 2) Remaining stack → first free slot in this case.
+                    if (TryMoveToFreeSlotInCase(item, caseItem, itemController))
                     {
-                        Singleton<GUISounds>.Instance.PlayItemSound(sound, EInventorySoundType.pickup);
-                    }
-                    catch
-                    {
-                        // ignore sound failures
+                        PlayMoveSound(sound);
+                        return true;
                     }
 
-                    return true;
+                    // Leftovers stay on the source item; try the next matching case.
                 }
                 catch (System.Exception ex)
                 {
@@ -177,7 +191,126 @@ namespace ContainerFilterLists.Services
                 }
             }
 
-            return false;
+            if (anySuccess)
+            {
+                PlayMoveSound(sound);
+            }
+
+            return anySuccess;
+        }
+
+        /// <summary>
+        /// Merge/transfer into one compatible non-full stack in the case.
+        /// Prefers a stack that can take the whole source; otherwise any stack with room (≥1).
+        /// </summary>
+        private static bool TryStackOnceIntoCase(Item item, CompoundItem caseItem, ItemController itemController)
+        {
+            if (item == null || caseItem?.Grids == null || item.StackMaxSize <= 1)
+            {
+                return false;
+            }
+
+            Item target = FindMergeTarget(caseItem, item, item.StackObjectsCount)
+                ?? FindMergeTarget(caseItem, item, minimumSpace: 1);
+            if (target == null)
+            {
+                return false;
+            }
+
+            OperationResult<ITransferOrMergeResult> merge = ItemManipulator.TransferOrMerge(
+                item,
+                target,
+                itemController,
+                simulate: true);
+
+            if (merge.Failed || merge.Value == null || !itemController.CanExecute(merge.Value))
+            {
+                return false;
+            }
+
+            itemController.RunNetworkTransaction(merge.Value);
+            return true;
+        }
+
+        private static bool TryMoveToFreeSlotInCase(Item item, CompoundItem caseItem, ItemController itemController)
+        {
+            GridItemAddress address = FindLocationInCase(caseItem, item);
+            if (address == null)
+            {
+                return false;
+            }
+
+            OperationResult<MoveResult> move = ItemManipulator.Move(item, address, itemController, simulate: true);
+            if (move.Failed || move.Value == null || !itemController.CanExecute(move.Value))
+            {
+                return false;
+            }
+
+            itemController.RunNetworkTransaction(move.Value);
+            return true;
+        }
+
+        private static Item FindMergeTarget(CompoundItem caseItem, Item item, int minimumSpace)
+        {
+            if (caseItem?.Grids == null || item == null || minimumSpace <= 0)
+            {
+                return null;
+            }
+
+            foreach (Grid grid in caseItem.Grids)
+            {
+                if (grid?.ContainedItems == null)
+                {
+                    continue;
+                }
+
+                foreach (KeyValuePair<Item, LocationInGrid> pair in grid.ContainedItems
+                    .OrderBy(p => p.Value.y)
+                    .ThenBy(p => p.Value.x))
+                {
+                    Item candidate = pair.Key;
+                    if (candidate == null || candidate == item)
+                    {
+                        continue;
+                    }
+
+                    if (candidate.TemplateId != item.TemplateId)
+                    {
+                        continue;
+                    }
+
+                    // Vanilla stack rules: FIR stacks only with FIR.
+                    if (candidate.SpawnedInSession != item.SpawnedInSession)
+                    {
+                        continue;
+                    }
+
+                    int free = candidate.StackMaxSize - candidate.StackObjectsCount;
+                    if (free >= minimumSpace)
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static void PlayMoveSound(string sound)
+        {
+            if (string.IsNullOrEmpty(sound))
+            {
+                return;
+            }
+
+            try
+            {
+                Singleton<GUISounds>.Instance.PlayItemSound(sound, EInventorySoundType.pickup);
+            }
+            catch
+            {
+                // ignore sound failures
+            }
         }
 
         private static bool TryVanillaQuickMoveToStash(
